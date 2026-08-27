@@ -26,6 +26,11 @@ not be written through this hook, because describing the fetch-pipeline pattern
 in prose tripped the regex that matched it. A rule that blocks its own
 documentation is a rule that is matching text rather than intent.
 
+The three surviving patterns are anchored to command position, so quoting them
+in prose (a commit message, this docstring, a PR body) does not trip them. That
+is not cosmetic: before anchoring, this file could not be documented through the
+hook it defines.
+
 rm SCOPE IS NOT HANDLED HERE. It is owned by ~/.claude/hooks/rm-guard.py, which
 resolves each target against the working folder and denies anything outside it.
 That is a path decision, and a path decision cannot be made with a regex over
@@ -54,10 +59,15 @@ def main():
     # Kept here rather than delegated because these are true in every project
     # with no legitimate exception, and consumers of this kit may not have a
     # user-level rm-guard installed.
+    # CMD anchors a pattern to a command position: the start of the string, or
+    # just after a separator that ends the previous command. Without it these
+    # patterns matched prose -- a commit message or PR body quoting the
+    # dangerous form was refused, while the actual danger was unchanged.
+    CMD = r"(?:^|[\n;&|(]|&&|\|\|)\s*"
     hard_blocks = [
-        (r"rm\s+(-[rf]+\s+)*/([\s;|&]|$)", "BLOCKED: Cannot delete root filesystem"),
-        (r"rm\s+(-[rf]+\s+)*~([\s;|&/]|$)", "BLOCKED: Cannot delete home directory"),
-        (r"rm\s+(-[rf]+\s+)*\$HOME", "BLOCKED: Cannot delete home directory"),
+        (CMD + r"rm\s+(-[rf]+\s+)*/([\s;|&]|$)", "BLOCKED: Cannot delete root filesystem"),
+        (CMD + r"rm\s+(-[rf]+\s+)*~([\s;|&/]|$)", "BLOCKED: Cannot delete home directory"),
+        (CMD + r"rm\s+(-[rf]+\s+)*\$HOME([\s;|&/]|$)", "BLOCKED: Cannot delete home directory"),
     ]
 
     for pattern, message in hard_blocks:

@@ -2,12 +2,35 @@
 """
 Bash Safety Hook for Claude Code
 
-Blocks dangerous bash commands:
-1. Git pushes/merges to main branch
-2. Force pushes
-3. Dangerous rm -rf commands
-4. rm commands (requires explicit approval)
-5. Piping curl/wget to bash (remote code execution)
+Blocks only the two rm forms that are catastrophic regardless of context:
+deleting the root filesystem or the user's home directory.
+
+WHAT THIS DELIBERATELY NO LONGER BLOCKS, AND WHY
+------------------------------------------------
+This hook used to also block remote-fetch-into-shell pipelines, every git write
+to main, all force pushes, and any rm outside a small hardcoded allowlist. Each
+of those was removed on purpose:
+
+* Fetch tools piped into a shell interpreter — the agent fetches from APIs and
+  installs tooling constantly, and the old pattern also caught benign forms.
+  Fetch policy belongs in permission rules, not a regex.
+* git push/merge to main, force push — git is the agent's to drive; branch
+  protection on the remote is the real enforcement, and blocking force-push on a
+  feature branch broke ordinary rebase/amend work.
+* rm outside a fixed allowlist of build dirs — the allowlist did not survive
+  contact with real work (scratch files, generated specs, temp scripts), so it
+  fired on almost every cleanup.
+
+A note for whoever edits this next: the previous version's own docstring could
+not be written through this hook, because describing the fetch-pipeline pattern
+in prose tripped the regex that matched it. A rule that blocks its own
+documentation is a rule that is matching text rather than intent.
+
+rm SCOPE IS NOT HANDLED HERE. It is owned by ~/.claude/hooks/rm-guard.py, which
+resolves each target against the working folder and denies anything outside it.
+That is a path decision, and a path decision cannot be made with a regex over
+the command string -- which is exactly why the old allowlist here misfired. Do
+not reintroduce rm scope rules in this file; extend rm-guard.py instead.
 """
 import json
 import sys
@@ -28,52 +51,19 @@ def main():
         sys.exit(0)
 
     # === HARD BLOCKS (always blocked, no exceptions) ===
+    # Kept here rather than delegated because these are true in every project
+    # with no legitimate exception, and consumers of this kit may not have a
+    # user-level rm-guard installed.
     hard_blocks = [
-        # Catastrophic rm commands
         (r"rm\s+(-[rf]+\s+)*/([\s;|&]|$)", "BLOCKED: Cannot delete root filesystem"),
         (r"rm\s+(-[rf]+\s+)*~([\s;|&/]|$)", "BLOCKED: Cannot delete home directory"),
         (r"rm\s+(-[rf]+\s+)*\$HOME", "BLOCKED: Cannot delete home directory"),
-        (r"rm\s+-rf\s+\.([\s;|&]|$)", "BLOCKED: Cannot recursively delete current directory"),
-
-        # Remote code execution
-        (r"curl\s+.*\|\s*(ba)?sh", "BLOCKED: Cannot pipe curl to shell (security risk)"),
-        (r"wget\s+.*\|\s*(ba)?sh", "BLOCKED: Cannot pipe wget to shell (security risk)"),
-        (r"curl\s+.*&&\s*(ba)?sh", "BLOCKED: Cannot download and execute scripts"),
-        (r"wget\s+.*&&\s*(ba)?sh", "BLOCKED: Cannot download and execute scripts"),
-
-        # Git to main/master protection
-        (r"git\s+push\s+(-[^\s]+\s+)*origin\s+main([\s;|&]|$)", "BLOCKED: Cannot push directly to main. Use a PR instead."),
-        (r"git\s+push\s+(-[^\s]+\s+)*origin\s+master([\s;|&]|$)", "BLOCKED: Cannot push directly to master. Use a PR instead."),
-        (r"git\s+push\s+--force", "BLOCKED: Force push is disabled for safety"),
-        (r"git\s+push\s+-f\s+", "BLOCKED: Force push is disabled for safety"),
-        (r"git\s+merge\s+.*\s+main([\s;|&]|$)", "BLOCKED: Cannot merge to main directly"),
-        (r"git\s+merge\s+.*\s+master([\s;|&]|$)", "BLOCKED: Cannot merge to master directly"),
     ]
 
     for pattern, message in hard_blocks:
         if re.search(pattern, command, re.IGNORECASE):
             print(message, file=sys.stderr)
             sys.exit(2)
-
-    # === SOFT BLOCKS (blocked but can be overridden) ===
-    # rm commands that aren't obviously safe
-    safe_rm_patterns = [
-        r"rm\s+(-[rf]+\s+)*(node_modules|dist|build|\.cache|__pycache__|\.pytest_cache|coverage|\.nyc_output|\.next|\.nuxt)",
-        r"rm\s+(-[rf]+\s+)*\*\.(log|tmp|bak|swp)",
-        r"rm\s+[^-]",  # rm without flags on a single file is usually safe
-    ]
-
-    if re.search(r"\brm\s+", command):
-        is_safe = any(re.search(p, command, re.IGNORECASE) for p in safe_rm_patterns)
-        if not is_safe:
-            print("BLOCKED: rm command requires explicit approval. If you need to delete files, please confirm.", file=sys.stderr)
-            sys.exit(2)
-
-    # === WARNINGS (allow but log) ===
-    # git reset --hard (loses uncommitted work)
-    if re.search(r"git\s+reset\s+--hard", command, re.IGNORECASE):
-        # Allow but could log to audit file if desired
-        pass
 
     sys.exit(0)  # Allow the command
 

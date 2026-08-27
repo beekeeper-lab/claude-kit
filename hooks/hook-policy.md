@@ -108,31 +108,46 @@ If the same hook fails three or more times on the same task, it is flagged as a 
 
 ## Branch Protection
 
-Push permissions are enforced via `settings.local.json` deny rules. The policy protects production branches while enabling the feature branch workflow.
+Branch protection is enforced on the REMOTE, not by client-side deny rules.
+This changed on 2026-08-27: the client-side rules were removed because they
+blocked ordinary work (rebasing a feature branch, amending a pushed commit)
+while providing no real guarantee -- any of them could be sidestepped by an
+agent writing a slightly different command, and none of them applied to a human
+at the same terminal.
 
-### Protected Branches
+### What actually protects `main`
 
-| Branch | Push | Force Push | Who Merges |
-|--------|------|------------|------------|
-| `main` | Blocked | Blocked | Manual merge or PR only |
-| `master` | Blocked | Blocked | Manual merge or PR only |
+| Layer | Protects | Where |
+|-------|----------|-------|
+| Remote branch protection / required PR review | `main`, `master` | GitHub repo settings |
+| PreToolUse hook on Edit/Write/NotebookEdit | Editing files while `main` is checked out | `settings.json` |
+| Convention | Merging is the human's call, never the agent's | `CLAUDE.md` |
 
-### Allowed Branches
+The middle layer is the one worth understanding: it does not block pushes, it
+blocks *editing files* while main is the current branch. That catches the actual
+mistake -- starting work on the wrong branch -- at the moment it happens, rather
+than at push time when the work is already committed.
 
-| Branch Pattern | Push | Purpose |
-|----------------|------|---------|
-| `bean/*` | Allowed | Feature branches for bean work (e.g., `bean/BEAN-006-backlog-refinement`) |
-| `dev` | Allowed | Development integration branch |
-| Other feature branches | Allowed | General development work |
+### What is no longer blocked client-side
+
+- Pushes to any branch, including `main` and `master`.
+- Force pushes. Rebasing and amending a feature branch are ordinary work.
+- Branch deletion (`git branch -d`, `git branch -D`).
+- Fetch tools piped into a shell interpreter.
+- `rm` anywhere inside the working folder.
 
 ### Rules
 
-- **Deny rules take precedence** over allow rules in `settings.local.json`.
-- Pushes to `main` and `master` are blocked by explicit deny patterns.
-- Force push is always blocked regardless of branch (existing rule).
-- The Merge Captain persona is the only role that pushes to `main` or `dev`.
-- All other personas push only to their bean's feature branch.
-- Branch deletion is blocked by existing deny rules (`git branch -D`, `git branch -d`).
+- Configure required reviews and restricted pushes on `main` in the GitHub repo
+  settings. If that is not configured, `main` is not protected -- the client-side
+  rules that used to imply otherwise are gone.
+- `rm` scope is enforced by `~/.claude/hooks/rm-guard.py`, which resolves each
+  target against the working folder: inside is allowed silently, outside is
+  denied outright. See that file's docstring for the reasoning.
+- The Merge Captain persona is still the only role that should push to `main` or
+  `dev`, and all other personas should push only to their bean's feature branch.
+  That is now a convention, backed by remote protection, rather than a local
+  block.
 
 ## Adding Custom Hooks
 
